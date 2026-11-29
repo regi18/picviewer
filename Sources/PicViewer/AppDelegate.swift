@@ -111,6 +111,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, NSU
     @objc func undoMoveToTrash(_ sender: Any?) { model.undoTrash() }
     @objc func toggleInfo(_ sender: Any?) { model.showsInfo.toggle() }
     @objc func showInFinder(_ sender: Any?) { model.revealInFinder() }
+    @objc func zoomIn(_ sender: Any?) { model.zoom(.zoomIn) }
+    @objc func zoomOut(_ sender: Any?) { model.zoom(.zoomOut) }
+    @objc func zoomToFit(_ sender: Any?) { model.zoom(.toFit) }
+    @objc func zoomActualSize(_ sender: Any?) { model.zoom(.actualSize) }
 
     private lazy var settings = SettingsWindowController()
     @objc func showSettings(_ sender: Any?) { settings.showWindow(sender) }
@@ -125,6 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, NSU
         case #selector(rotateClockwise(_:)), #selector(rotateCounterclockwise(_:)), #selector(moveToTrash(_:)), #selector(showInFinder(_:)):
             return model.current != nil
         case #selector(undoMoveToTrash(_:)): return model.canUndoTrash
+        case #selector(zoomIn(_:)), #selector(zoomOut(_:)), #selector(zoomToFit(_:)), #selector(zoomActualSize(_:)):
+            return model.image != nil && model.player == nil
         case #selector(toggleInfo(_:)):
             (item as? NSMenuItem)?.title = model.showsInfo ? "Hide Info" : "Show Info"
             return true
@@ -173,6 +179,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, NSU
         let view = submenu(in: main, title: "View")
         view.addItem(item("Show Info", #selector(toggleInfo(_:)), "i", [.command]))
         view.addItem(.separator())
+        view.addItem(item("Actual Size", #selector(zoomActualSize(_:)), "0", [.command]))
+        view.addItem(item("Zoom to Fit", #selector(zoomToFit(_:)), "9", [.command]))
+        view.addItem(item("Zoom In", #selector(zoomIn(_:)), "+", [.command]))
+        // ⌘= too, for keyboards where + needs Shift.
+        let zoomInAlias = item("Zoom In", #selector(zoomIn(_:)), "=", [.command])
+        zoomInAlias.isHidden = true
+        zoomInAlias.allowsKeyEquivalentWhenHidden = true
+        view.addItem(zoomInAlias)
+        view.addItem(item("Zoom Out", #selector(zoomOut(_:)), "-", [.command]))
+        view.addItem(.separator())
         view.addItem(item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]))
 
         let windowMenu = submenu(in: main, title: "Window")
@@ -209,10 +225,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, NSU
         static let trash = NSToolbarItem.Identifier("trash")
         static let info = NSToolbarItem.Identifier("info")
         static let counter = NSToolbarItem.Identifier("counter")
+        static let zoomOut = NSToolbarItem.Identifier("zoomOut")
+        static let zoomToFit = NSToolbarItem.Identifier("zoomToFit")
+        static let zoomIn = NSToolbarItem.Identifier("zoomIn")
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, ToolbarID.counter, .space, ToolbarID.rotateLeft, ToolbarID.rotateRight, ToolbarID.trash, .space, ToolbarID.info]
+        [.flexibleSpace, ToolbarID.counter, .space, ToolbarID.zoomOut, ToolbarID.zoomToFit, ToolbarID.zoomIn, .space,
+         ToolbarID.rotateLeft, ToolbarID.rotateRight, ToolbarID.trash, .space, ToolbarID.info]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -231,6 +251,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarDelegate, NSU
             ToolbarID.rotateLeft: ("Rotate Counterclockwise (⇧⌘R)", "rotate.left", #selector(rotateCounterclockwise(_:))),
             ToolbarID.rotateRight: ("Rotate Clockwise (⌘R)", "rotate.right", #selector(rotateClockwise(_:))),
             ToolbarID.trash: ("Move to Trash (⌘⌫)", "trash", #selector(moveToTrash(_:))),
+            ToolbarID.zoomOut: ("Zoom Out (⌘−)", "minus.magnifyingglass", #selector(zoomOut(_:))),
+            ToolbarID.zoomToFit: ("Zoom to Fit (⌘9)", "arrow.down.right.and.arrow.up.left", #selector(zoomToFit(_:))),
+            ToolbarID.zoomIn: ("Zoom In (⌘+)", "plus.magnifyingglass", #selector(zoomIn(_:))),
             ToolbarID.info: ("Info (⌘I)", "info.circle", #selector(toggleInfo(_:))),
         ]
         guard let (label, symbol, action) = specs[id] else { return nil }

@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Observation
 import PicViewerCore
+import SwiftUI
 
 /// The open folder, the picture on screen, and everything that can be done to it.
 @MainActor
@@ -38,8 +39,100 @@ final class ViewerModel {
     @ObservationIgnored private var messageTask: Task<Void, Never>?
     @ObservationIgnored private var lastTrashed: (original: URL, trashed: URL)?
     @ObservationIgnored private var lastStep = 1
+    /// Set by the picture view, so the menu's zoom commands reach it.
+    @ObservationIgnored var zoomHandler: ((ZoomCommand) -> Void)?
+    @ObservationIgnored private var detailURL: URL?
+    @ObservationIgnored private var detailTask: Task<Void, Never>?
+
+    func zoom(_ command: ZoomCommand) { zoomHandler?(command) }
+
+    // MARK: Swiping
+
+    /// How far a two-finger swipe has pulled the picture sideways, in points; positive is to the right. The
+    /// pictures either side follow it, `swipeGap` apart.
+    private(set) var swipeOffset: CGFloat = 0
+    static let swipeGap: CGFloat = 40
+    /// Set while a swipe slides home, so a new one waits for it.
+    @ObservationIgnored private var swipeSettling = false
+    @ObservationIgnored private var pendingSwipeStep: Int?
+
+    func neighbour(_ delta: Int) -> URL? {
+        files.indices.contains(index + delta) ? files[index + delta] : nil
+    }
+
+    func cachedImage(_ url: URL) -> CGImage? { cache[url] }
+
+    /// The fingers have moved this far sideways. At the first or last file the picture only gives a little, like
+    /// a scroll view's edge.
+    func swipeChanged(_ distance: CGFloat) {
+        guard !swipeSettling else { return }
+        if neighbour(distance > 0 ? -1 : 1) != nil {
+            swipeOffset = distance
+        } else {
+            swipeOffset = copysign(80 * (1 - exp(-abs(distance) / 240)), distance)
+        }
+    }
+
+    /// The fingers lifted. Far enough across, or flicked, the neighbour slides in and becomes the picture;
+    /// otherwise the picture springs back. A nil velocity calls the swipe off.
+    func swipeEnded(velocity: CGFloat?, width: CGFloat) {
+        guard !swipeSettling, swipeOffset != 0 else { return }
+        let distance = swipeOffset
+        let delta = distance > 0 ? -1 : 1
+        let speed = velocity ?? 0
+        let flicked = abs(speed) > 350 && (speed > 0) == (distance > 0)
+        guard let velocity, neighbour(delta) != nil, abs(distance) > width * 0.3 || flicked else {
+            withAnimation(.spring(duration: 0.3, bounce: 0.15)) { swipeOffset = 0 }
+            return
+        }
+        swipeSettling = true
+        pendingSwipeStep = delta
+        let target = copysign(width + Self.swipeGap, distance)
+        // Quicker the faster the fingers were going, but never abrupt.
+        let remaining = abs(target - distance)
+        let duration = min(0.3, max(0.12, Double(remaining / max(abs(velocity), 1))))
+        withAnimation(.easeOut(duration: duration)) {
+            swipeOffset = target
+        } completion: { [self] in
+            finishSwipe()
+        }
+    }
+
+    /// Lands a swipe that is sliding home: the neighbour becomes the picture. Also called when a pinch starts
+    /// mid-slide, so the pinch zooms the new picture rather than the one leaving.
+    func finishSwipe() {
+        guard let delta = pendingSwipeStep else { return }
+        pendingSwipeStep = nil
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            step(delta, fromSwipe: true)
+            swipeOffset = 0
+        }
+        swipeSettling = false
+    }
+
+    /// Zoomed in past the screen-sized picture: decode every pixel of it, once, and swap it in.
+    func loadFullResolution() {
+        guard let url = current, detailURL != url, !FolderScanner.isVideo(url) else { return }
+        detailURL = url
+        detailTask?.cancel()
+        detailTask = Task {
+            let full = await Task.detached(priority: .userInitiated) { ImageDecoder.full(url, maxPixelSize: 1_000_000) }.value
+            guard !Task.isCancelled, url == current, let full else { return }
+            if let image, full.width <= image.width { return }
+            cache[url] = full
+            image = full
+        }
+    }
 
     var current: URL? { files.indices.contains(index) ? files[index] : nil }
+    /// The full size of the picture on screen, or zero while its info is still being read (the info on hand may
+    /// still be the previous picture's).
+    var currentPixelSize: CGSize {
+        guard let info, info.fileName == current?.lastPathComponent else { return .zero }
+        return info.pixelSize
+    }
     var currentIsVideo: Bool { current.map(FolderScanner.isVideo) ?? false }
     var isPlaying: Bool { player.map { $0.timeControlStatus != .paused } ?? false }
     var hasPrevious: Bool { index > 0 }
@@ -150,19 +243,25 @@ final class ViewerModel {
 
     // MARK: Navigation
 
-    func step(_ delta: Int) {
+    /// `fromSwipe`: the neighbour has just slid into place, so if it isn't decoded yet, show nothing rather than
+    /// the picture that was swiped away.
+    func step(_ delta: Int, fromSwipe: Bool = false) {
         let target = index + delta
         guard files.indices.contains(target) else { return }
         lastStep = delta
         index = target
-        showCurrent()
+        showCurrent(clearing: fromSwipe)
     }
 
-    private func showCurrent() {
+    private func showCurrent(clearing: Bool = false) {
         updateTitle()
         imageTask?.cancel()
         infoTask?.cancel()
         prefetchTask?.cancel()
+        if detailURL != current {
+            detailTask?.cancel()
+            detailURL = nil
+        }
         loadFailed = false
         shownURL = current
         guard let url = current else {
@@ -189,6 +288,7 @@ final class ViewerModel {
             prefetch()
             return
         }
+        if clearing { image = nil }
         let size = maxPixelSize
         imageTask = Task {
             if ImageDecoder.isRaw(url) {

@@ -1,5 +1,6 @@
 import AppKit
 import AVKit
+import PicViewerCore
 import SwiftUI
 
 struct ViewerView: View {
@@ -30,13 +31,24 @@ private struct ImageCanvas: View {
     @State private var controlsVisible = false
     @State private var isOverControl = false
     @State private var hideTask: Task<Void, Never>?
-    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         ZStack {
             Color.black
 
-            content
+            // A swipe drags the picture sideways with the neighbouring ones either side of it, like Photos.
+            GeometryReader { geometry in
+                let shift = geometry.size.width + ViewerModel.swipeGap
+                ZStack {
+                    if model.swipeOffset != 0 {
+                        neighbour(-1).offset(x: model.swipeOffset - shift)
+                        neighbour(1).offset(x: model.swipeOffset + shift)
+                    }
+                    content.offset(x: model.swipeOffset)
+                }
+                .frame(width: geometry.size.width, height: geometry.size.height)
+            }
+            .clipped()
 
             HStack {
                 arrow("chevron.left", help: "Previous picture (←)", isEnabled: model.hasPrevious) { model.step(-1) }
@@ -78,18 +90,9 @@ private struct ImageCanvas: View {
     @ViewBuilder
     private var content: some View {
         if let player = model.player {
-            FilmView(player: player)
+            FilmView(player: player, model: model)
         } else if let image = model.image {
-            GeometryReader { geometry in
-                // Fit the window, but never blow a small picture up past its real size.
-                let natural = CGSize(width: CGFloat(image.width) / displayScale, height: CGFloat(image.height) / displayScale)
-                let scale = min(1, geometry.size.width / natural.width, geometry.size.height / natural.height)
-                Image(decorative: image, scale: 1)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: natural.width * scale, height: natural.height * scale)
-                    .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
-            }
+            ZoomableImage(image: image, pixelSize: model.currentPixelSize, identity: model.current, model: model)
         } else if model.loadFailed {
             ContentUnavailableView(model.currentIsVideo ? "Can't Play This Film" : "Can't Open This Picture",
                                    systemImage: "exclamationmark.triangle",
@@ -106,6 +109,23 @@ private struct ImageCanvas: View {
         } else if model.files.isEmpty {
             ContentUnavailableView("No Pictures", systemImage: "photo.on.rectangle",
                                    description: Text("This folder has no pictures left."))
+        }
+    }
+
+    /// The picture before or after, as the fitted picture view would show it, for the swipe to bring in.
+    @ViewBuilder
+    private func neighbour(_ delta: Int) -> some View {
+        if let url = model.neighbour(delta) {
+            Group {
+                if let image = model.cachedImage(url) {
+                    NeighbourPicture(image: image)
+                } else {
+                    Image(systemName: FolderScanner.isVideo(url) ? "film" : "photo")
+                        .font(.system(size: 44, weight: .light))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -143,9 +163,11 @@ private struct ImageCanvas: View {
 /// A film, with the system's own floating playback controls, like Quick Look and QuickTime Player.
 private struct FilmView: NSViewRepresentable {
     let player: AVPlayer
+    let model: ViewerModel
 
-    func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView()
+    func makeNSView(context: Context) -> SwipeablePlayerView {
+        let view = SwipeablePlayerView()
+        view.swipe.connect(to: model, in: view)
         view.controlsStyle = .floating
         view.videoGravity = .resizeAspect
         view.showsFullScreenToggleButton = false
@@ -154,11 +176,38 @@ private struct FilmView: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: AVPlayerView, context: Context) {
+    func updateNSView(_ view: SwipeablePlayerView, context: Context) {
         if view.player !== player { view.player = player }
     }
 
-    static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
+    static func dismantleNSView(_ view: SwipeablePlayerView, coordinator: ()) {
         view.player = nil
+        view.swipe.onChange = nil
+        view.swipe.onEnd = nil
+    }
+}
+
+/// The system player, plus a sideways two-finger swipe to the previous or next file.
+private final class SwipeablePlayerView: AVPlayerView {
+    let swipe = SwipeTracker()
+
+    override func scrollWheel(with event: NSEvent) {
+        if swipe.handle(event) { return }
+        super.scrollWheel(with: event)
+    }
+}
+
+/// A picture fitted to the space, never blown up past one image pixel per screen pixel, the way `ZoomableImage`
+/// first shows it, so the swipe ends without a jump.
+private struct NeighbourPicture: View {
+    let image: CGImage
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        Image(decorative: image, scale: displayScale)
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(contentMode: .fit)
+            .frame(maxWidth: CGFloat(image.width) / displayScale, maxHeight: CGFloat(image.height) / displayScale)
     }
 }

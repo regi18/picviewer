@@ -27,12 +27,14 @@ Preview doesn't step through the pictures in a folder: it only knows the files y
 
 | Key | Action |
 | --- | --- |
-| ← / → | Previous / next picture |
+| ← / → or two-finger swipe | Previous / next picture |
 | Space | Play / pause a film |
 | ⌘R / ⇧⌘R | Rotate clockwise / counter-clockwise |
 | ⌘⌫ | Move to Trash (⌘Z puts it back) |
+| Pinch, ⌘+ / ⌘− | Zoom in / out (drag or scroll to move around) |
+| ⌘0 / ⌘9 | Actual size / zoom to fit (or double-tap with two fingers, or double-click when zoomed) |
 | ⌘I | Show or hide the info sidebar |
-| ⌃⌘F or double-click | Full screen |
+| ⌃⌘F or double-click (when not zoomed) | Full screen |
 | ⌥⌘R | Show in Finder |
 | ⌘O | Open a picture, film or folder |
 
